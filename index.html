@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>PDF 转长图工具 (体积优化版)</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+    <style>
+        body { font-family: 'PingFang SC', 'Microsoft YaHei', sans-serif; background-color: #f4f7f6; padding: 40px; color: #333; }
+        .container { max-width: 650px; margin: 0 auto; background: white; padding: 30px; border-radius: 12px; box-shadow: 0 4px 15px rgba(0,0,0,0.1); text-align: center; }
+        h2 { color: #28a745; margin-bottom: 20px; }
+        
+        .setting-row { display: flex; justify-content: space-around; margin-bottom: 20px; flex-wrap: wrap; gap: 10px; }
+        .setting-item { display: flex; flex-direction: column; align-items: flex-start; }
+        label { font-size: 13px; color: #666; margin-bottom: 5px; }
+        select { padding: 8px; border-radius: 5px; border: 1px solid #ccc; width: 180px; }
+
+        .progress-container { width: 100%; background-color: #eee; border-radius: 20px; margin: 20px 0; display: none; overflow: hidden; }
+        #progress-bar { width: 0%; height: 20px; background-color: #28a745; transition: width 0.3s ease; }
+        
+        .controls { margin: 25px 0; }
+        button { padding: 12px 40px; font-size: 16px; cursor: pointer; background-color: #28a745; color: white; border: none; border-radius: 25px; transition: 0.3s; font-weight: bold; }
+        button:hover { background-color: #218838; }
+        button:disabled { background-color: #ccc; cursor: not-allowed; }
+        #status { font-size: 14px; color: #666; margin-top: 10px; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h2>PDF 转长图工具</h2>
+    
+    <div style="margin-bottom: 20px;">
+        <input type="file" id="pdf-upload" accept="application/pdf" />
+    </div>
+
+    <div class="setting-row">
+        <div class="setting-item">
+            <label>渲染清晰度 (Scale)</label>
+            <select id="quality-select">
+                <option value="1.5">标准 (1.5x)</option>
+                <option value="2" selected>清晰 (2.0x)</option>
+                <option value="2.5">超清 (2.5x)</option>
+            </select>
+        </div>
+        <div class="setting-item">
+            <label>压缩强度 (JPEG Quality)</label>
+            <select id="compress-select">
+                <option value="0.6">高压缩 (体积最小)</option>
+                <option value="0.8" selected>均衡 (推荐)</option>
+                <option value="0.95">无损感 (体积较大)</option>
+            </select>
+        </div>
+    </div>
+    
+    <div class="progress-container" id="progress-wrapper">
+        <div id="progress-bar"></div>
+    </div>
+
+    <div class="controls">
+        <button id="export-btn" disabled>生成压缩长图</button>
+    </div>
+    
+    <div id="status">请上传 PDF 文件</div>
+</div>
+
+<script>
+    pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+
+    const uploadInput = document.getElementById('pdf-upload');
+    const exportBtn = document.getElementById('export-btn');
+    const qualitySelect = document.getElementById('quality-select');
+    const compressSelect = document.getElementById('compress-select');
+    const status = document.getElementById('status');
+    const progressBar = document.getElementById('progress-bar');
+    const progressWrapper = document.getElementById('progress-wrapper');
+
+    let pdfDoc = null;
+
+    function updateProgress(percent, text) {
+        progressBar.style.width = percent + '%';
+        status.innerText = text;
+    }
+
+    uploadInput.addEventListener('change', async (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+        status.innerText = "加载中...";
+        const reader = new FileReader();
+        reader.onload = async function() {
+            try {
+                const typedarray = new Uint8Array(this.result);
+                pdfDoc = await pdfjsLib.getDocument(typedarray).promise;
+                status.innerText = `加载成功！共 ${pdfDoc.numPages} 页`;
+                exportBtn.disabled = false;
+            } catch (err) { status.innerText = "加载失败"; }
+        };
+        reader.readAsArrayBuffer(file);
+    });
+
+    exportBtn.addEventListener('click', async () => {
+        exportBtn.disabled = true;
+        progressWrapper.style.display = 'block';
+        
+        const scale = parseFloat(qualitySelect.value); 
+        const compression = parseFloat(compressSelect.value);
+        let totalHeight = 0;
+        let maxWidth = 0;
+        const pageCanvases = [];
+
+        try {
+            for (let i = 1; i <= pdfDoc.numPages; i++) {
+                updateProgress(Math.round((i / pdfDoc.numPages) * 80), `解析第 ${i} 页...`);
+                const page = await pdfDoc.getPage(i);
+                const viewport = page.getViewport({ scale });
+                const canvas = document.createElement('canvas');
+                const context = canvas.getContext('2d');
+                canvas.height = viewport.height;
+                canvas.width = viewport.width;
+
+                // 重点：设置白色背景（JPEG 不支持透明，默认黑色，我们需要手动填充白色）
+                context.fillStyle = "#ffffff";
+                context.fillRect(0, 0, canvas.width, canvas.height);
+
+                await page.render({ canvasContext: context, viewport: viewport }).promise;
+                pageCanvases.push(canvas);
+                totalHeight += viewport.height;
+                maxWidth = Math.max(maxWidth, viewport.width);
+            }
+
+            updateProgress(90, "正在进行智能压缩拼接...");
+            const finalCanvas = document.createElement('canvas');
+            finalCanvas.width = maxWidth;
+            finalCanvas.height = totalHeight;
+            const ctx = finalCanvas.getContext('2d');
+            
+            // 拼接大图时也填充白色背景
+            ctx.fillStyle = "#ffffff";
+            ctx.fillRect(0, 0, finalCanvas.width, finalCanvas.height);
+
+            let currentY = 0;
+            for (const canvas of pageCanvases) {
+                ctx.drawImage(canvas, 0, currentY);
+                currentY += canvas.height;
+            }
+
+            updateProgress(95, "正在生成文件...");
+            // 使用 image/jpeg 并传入质量参数
+            const imgData = finalCanvas.toDataURL('image/jpeg', compression);
+            
+            const link = document.createElement('a');
+            link.href = imgData;
+            link.download = `Compressed_PDF_${Date.now()}.jpg`;
+            link.click();
+
+            updateProgress(100, "转换完成！体积已大幅优化。");
+        } catch (error) {
+            status.innerText = "错误：可能是页面过多导致内存溢出。";
+        } finally {
+            exportBtn.disabled = false;
+        }
+    });
+</script>
+
+</body>
+</html>
